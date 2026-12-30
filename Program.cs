@@ -1,6 +1,8 @@
 ﻿using MongoDB.Bson;
 using MongoDB.Driver;
 using StackExchange.Redis;
+using System;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 
@@ -10,13 +12,14 @@ namespace LearnRedis
     {
         static async Task Main(string[] args)
         {
-            Console.WriteLine("Enter the phone number");
-            
-            var phoneNumber = Convert.ToInt32(Console.ReadLine());
+            //4 RedisHashConcept
+            await RedisHashConcept();
 
             //3
+            //Console.WriteLine("Enter the phone number");
+            //var phoneNumber = Convert.ToInt32(Console.ReadLine());
             //await OTPVerification(phoneNumber);
-            
+
             //2
             //await SiteBanner();
 
@@ -80,6 +83,20 @@ namespace LearnRedis
             }
         }
 
+        #region common function - create connection
+
+        private static async Task<IDatabase> CreateConnection()
+        {
+            string redisConn = "localhost:6379";
+
+            var redis = await ConnectionMultiplexer.ConnectAsync(redisConn);
+
+            return redis.GetDatabase();
+        }
+
+        private static string CreateRedisKey(string inputString) => $"{inputString}:1001";
+        #endregion
+
         #region SiteBanner
         internal static async Task SiteBanner()
         {
@@ -105,7 +122,7 @@ namespace LearnRedis
             if (db.KeyExists("banner_key"))
             {
                 var readData = await db.SetMembersAsync("banner_key");
-                Console.WriteLine(String.Join(",",readData));
+                Console.WriteLine(String.Join(",", readData));
             }
         }
 
@@ -130,7 +147,7 @@ namespace LearnRedis
         {
             //create connection and db
             var redisDatabase = await CreateConnection();
-            
+
             //create otp key
             string otpKey = CreateOTPKey(phoneNumber);
 
@@ -140,16 +157,7 @@ namespace LearnRedis
             //verify otp
             await VerifyOtp(redisDatabase, otpKey);
         }
-        
-        private static async Task<IDatabase> CreateConnection()
-        {
-            string redisConn = "localhost:6379";
 
-            var redis = await ConnectionMultiplexer.ConnectAsync(redisConn);
-
-            return redis.GetDatabase();
-        }
-        
         private static string CreateOTPKey(int phoneNumber) => $"otp:{phoneNumber}";
 
         private static async Task CreateOTP(IDatabase database, string redisKey)
@@ -169,16 +177,16 @@ namespace LearnRedis
 
         private static async Task VerifyOtp(IDatabase database, string redisKey)
         {
-            RedisValue[] existingOtp; 
+            RedisValue[] existingOtp;
             Console.WriteLine("Please enter the otp");
-            
+
             var inputOtp = Console.ReadLine();
 
             if (database.KeyExists(redisKey))
             {
-                 existingOtp = await database.SetMembersAsync(redisKey);
+                existingOtp = await database.SetMembersAsync(redisKey);
 
-                if(existingOtp.FirstOrDefault() == inputOtp)
+                if (existingOtp.FirstOrDefault() == inputOtp)
                 {
                     Console.WriteLine("Otp Successfully verified");
                 }
@@ -195,8 +203,150 @@ namespace LearnRedis
 
         #endregion
 
-        #region 
+        #region putting userprofile in redis - production grade
 
+        internal async static Task RedisHashConcept()
+        {
+            //create connection
+            IDatabase database = await CreateConnection();
+
+            //creating object
+            var banner = new UserBanner
+            {
+                UserId = 101,
+                Title = "Welcome to Redis Tutorial",
+                Url = "https://google.com",
+                Clicks = 0,
+                IsActive = true
+            };
+
+            //create redis key
+            var redisKey = CreateRedisKey($"{banner.UserId}-{banner.Title}");
+
+            //set data in redis
+            await SetHashData(redisKey, banner, database);
+
+            //get hash data from redis
+            await GetHashData(redisKey, database);
+
+        }
+
+        private static async Task SetHashData(string redisKey, UserBanner userBanner, IDatabase database)
+        {
+            //var userBannerHashEntry = userBanner.GetType()
+            //                                    .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            //                                    .Where(p => p.GetValue(userBanner) != null)
+            //                                    .Select(p => new HashEntry(p.Name, p.GetValue(userBanner)!.ToString()))
+            //                                    .ToArray();
+
+            //await database.HashSetAsync(redisKey, userBannerHashEntry);
+
+            //or
+            var userBannerHashEntry = new HashEntry[]
+            {
+                new HashEntry("UserId", userBanner.UserId),
+                new HashEntry("Title", userBanner.Title),
+                new HashEntry("Url", userBanner.Url),
+                new HashEntry("Clicks", userBanner.Clicks),
+                new HashEntry("IsActive", userBanner.IsActive)
+            };
+
+            await database.HashSetAsync(redisKey, userBannerHashEntry);
+        }
+
+        private static async Task GetHashData(string redisKey, IDatabase database)
+        {
+            bool isExisting = false;
+
+            //READ SINGLE FIELD: Fetch only one property
+            Console.WriteLine("reading one object");
+
+            var resObjTitle = await database.HashGetAsync(redisKey, nameof(UserBanner.Title));
+            var resObjClicks = await database.HashGetAsync(redisKey, nameof(UserBanner.Clicks));
+
+            Console.WriteLine($"Result obj value - {resObjTitle} - and initial clicks - {resObjClicks}.");
+
+            //UPDATE / MODIFY: Update a field & atomically increment a number
+
+            await database.HashSetAsync(redisKey, nameof(UserBanner.Title), "I have completed my Redis Tutorial");
+            await database.HashSetAsync(redisKey, nameof(UserBanner.Clicks), "1");
+
+
+            var resObjTitleUpdated = await database.HashGetAsync(redisKey, nameof(UserBanner.Title));
+            var resObjClicksUpdated = await database.HashGetAsync(redisKey, nameof(UserBanner.Clicks));
+
+            Console.WriteLine($"Result obj value after updates - {resObjTitleUpdated} - and initial clicks - {resObjClicksUpdated}.");
+
+
+            // CHECK EXISTENCE: Check if a specific field exists inside the hash
+
+            isExisting = await database.HashExistsAsync(redisKey, nameof(UserBanner.Url));
+            //isExisting = await database.HashExistsAsync(redisKey, nameof(UserBanner.test));
+
+            if (isExisting)
+            {
+                Console.WriteLine($"object Url exists in redis and it has the value - {isExisting}");
+            }
+            else
+            {
+                Console.WriteLine($"object Url doesnot exists in redis and it has the value - {isExisting}");
+            }
+
+            //Read all items
+            var allEntries = await database.HashGetAllAsync(redisKey);
+
+            var allEntryDict = allEntries.ToDictionary();
+
+            UserBanner newBanner = new UserBanner
+            {
+                UserId = allEntryDict.TryGetValue(nameof(UserBanner.UserId), out var userId) ? (int)userId : 0,
+                Title = allEntryDict.TryGetValue(nameof(UserBanner.Title), out var title) ? (string?)title ?? "" : "",
+                Url = allEntryDict.TryGetValue(nameof(UserBanner.Url), out var url) ? (string?)url ?? "" : "",
+                Clicks = allEntryDict.TryGetValue(nameof(UserBanner.Clicks), out var clicks) ? (int)clicks : 0,
+                IsActive = allEntryDict.TryGetValue(nameof(UserBanner.IsActive), out var isActive) && (bool)isActive
+            };
+
+            Console.WriteLine($"Reading all values - {newBanner.UserId} - {newBanner.Title} - {newBanner.Url} - {newBanner.Clicks} - {newBanner.IsActive}");
+
+            //Delete single field
+
+            await database.HashDeleteAsync(redisKey, nameof(UserBanner.Url));
+
+            if (await database.HashExistsAsync(redisKey, nameof(UserBanner.Url)))
+            {
+                Console.WriteLine("Field still exists");
+            }
+            else
+            {
+                Console.WriteLine("Filed deleted");
+            }
+
+            //delete all fields
+
+            await database.KeyDeleteAsync(redisKey);
+
+            if (await database.KeyExistsAsync(redisKey))
+            {
+                Console.WriteLine("Fields still exist");
+            }
+            else
+            {
+                Console.WriteLine("Key deleted - all fields get deleted");
+            }
+        }
+
+        public class UserBanner
+        {
+            public int UserId { get; set; }
+            public string Title { get; set; }
+            public string Url { get; set; }
+            public int Clicks { get; set; }
+            public bool IsActive { get; set; }
+
+            //public int test { get; set; }
+        }
         #endregion
     }
+
+
 }
