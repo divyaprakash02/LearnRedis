@@ -10,10 +10,17 @@ namespace LearnRedis
 {
     internal class Program
     {
+        private static ConnectionMultiplexer? _redis;
+
         static async Task Main(string[] args)
         {
+            
+            #region implemented
+            //5 Redis as queue
+            //await RedisAsQueue();
+
             //4 RedisHashConcept
-            await RedisHashConcept();
+            //await RedisHashConcept();
 
             //3
             //Console.WriteLine("Enter the phone number");
@@ -28,8 +35,11 @@ namespace LearnRedis
             //await RedisSetup();
 
             //await MongoSetup();
+
+            #endregion 
         }
 
+        #region initial setup
         internal static async Task RedisSetup()
         {
             string redisConnectionString = "localhost:6379";
@@ -83,18 +93,23 @@ namespace LearnRedis
             }
         }
 
+        #endregion
+
         #region common function - create connection
 
         private static async Task<IDatabase> CreateConnection()
         {
+            if (_redis == null || !_redis.IsConnected)
+            {
             string redisConn = "localhost:6379";
+                _redis = await ConnectionMultiplexer.ConnectAsync(redisConn);
+            }
 
-            var redis = await ConnectionMultiplexer.ConnectAsync(redisConn);
-
-            return redis.GetDatabase();
+            return _redis.GetDatabase();
         }
 
         private static string CreateRedisKey(string inputString) => $"{inputString}:1001";
+
         #endregion
 
         #region SiteBanner
@@ -346,7 +361,90 @@ namespace LearnRedis
             //public int test { get; set; }
         }
         #endregion
+
+        #region using redis as queue
+
+        internal static async Task RedisAsQueue()
+        {
+            try
+            {
+                IDatabase database = await CreateConnection();
+
+                string redisKey = CreateRedisKey("RedisAsQueue");
+
+                await EnqueueRedisList(redisKey, database);
+
+                await DequeueRedisList(redisKey, database);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.Message);
+            }
+        }
+
+        private static async Task EnqueueRedisList(string redisKey, IDatabase database)
+        {
+            Console.WriteLine("RedisAsQueue - EnqueueRedisList.");
+
+            var emailJob1 = new EmailJob(
+                userId: 101,
+                To: "divya.prakash@gmail.com",
+                From: "prakash.divya@gmail.com",
+                emailContent: "This is a test email 1"
+            );
+
+            var emailJob2 = new EmailJob(
+                userId: 102,
+                To: "divya.prakash@gmail.com",
+                From: "prakash.divya@gmail.com",
+                emailContent: "This is a test email 2"
+            );
+
+            //will use json this time
+
+            RedisValue[] jobs =
+            {
+                JsonSerializer.Serialize(emailJob1),
+                JsonSerializer.Serialize(emailJob2),
+            };
+            Console.WriteLine("");
+            foreach (var item in jobs)
+            {
+                Console.WriteLine(String.Join(",", item));
+            }
+
+            var queueLength = await database.ListLeftPushAsync(redisKey, jobs);
+            Console.WriteLine("");
+            Console.WriteLine($"New jobs have been inserted - {queueLength}");
+        }
+
+        private static async Task DequeueRedisList(string redisKey, IDatabase database)
+        {
+            Console.WriteLine("");
+            Console.WriteLine("RedisAsQueue - DequeueRedisList.");
+            Console.WriteLine("");
+
+            RedisValue resp;
+            //while ((resp = await database.ListRightPopAsync(redisKey)).HasValue)//101.102
+            //{
+            //    var deserializeData = JsonSerializer.Deserialize<EmailJob>(resp.ToString());
+            //    Console.WriteLine($"Result - {String.Join(",", deserializeData)}");
+            //}
+
+            while ((resp = await database.ListLeftPopAsync(redisKey)).HasValue)//102,101
+            {
+                var deserializeData = JsonSerializer.Deserialize<EmailJob>(resp.ToString());
+                Console.WriteLine($"Result - {String.Join(",", deserializeData)}");
+            }
+
+            Console.WriteLine("\nQueue is now empty.");
     }
 
+        private record EmailJob(int userId, string To, string From, string emailContent);
 
+
+        #endregion
+
+       
+    }
 }
