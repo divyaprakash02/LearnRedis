@@ -13,13 +13,19 @@ namespace LearnRedis
     {
         private static ConnectionMultiplexer? _redis;
 
+        private const string ChannelName = "notifications:live";
+
         static async Task Main(string[] args)
         {
-            //Hangfire and alternative to bullmq
-            await RedisHangfireMQ();
+            //7. Redis Pub sub
+            await RedisPubSubDemo();
 
 
             #region implemented
+            
+            //6 Hangfire and alternative to bullmq
+            //await RedisHangfireMQ();
+
             //5 Redis as queue
             //await RedisAsQueue();
 
@@ -508,11 +514,63 @@ namespace LearnRedis
 
         }
 
-        
+
+
+        #endregion
+
+        #region RedisPubSub
+        public record NotificationMessage(string Type, string Message, DateTime SentAt);
+
+        internal async static Task RedisPubSubDemo()
+        {
+            using var redis = await ConnectionMultiplexer.ConnectAsync("localhost:6379");
+
+            //create channel
+            var redisChannel = RedisChannel.Literal(ChannelName);
+
+            //Get the ISubscriber interface
+            ISubscriber subscriber = redis.GetSubscriber();
+
+            //Subscribe before publishing
+            await subscriber.SubscribeAsync(redisChannel, (channel, message) =>
+            {
+                var data = JsonSerializer.Deserialize<NotificationMessage>(message!);
+                Console.WriteLine($"[Subscriber Received] Channel: {channel} | {data?.Type}: {data?.Message} ({data?.SentAt:T}");
+            });
+
+            Console.WriteLine($"Subscribed to '{ChannelName}'. Publishing messages...\n");
+
+            //PUBLISH: Broadcast messages to all active subscribers
+            var message = new NotificationMessage("BannerUpdate", "New Year Sale Banner is live!", DateTime.Now);
+            var serializeMessage = JsonSerializer.Serialize(message);
+
+            var receiversCount = await subscriber.PublishAsync(redisChannel, serializeMessage);
+
+            Console.WriteLine($"[Publisher] Sent message to {receiversCount} active subscriber(s).");
+
+            await Task.Delay(500);
+
+            //PATTERN SUBSCRIBE : Listen to multiple channels using wildcards (*)
+            await subscriber.SubscribeAsync(RedisChannel.Pattern("notifications:*"), (channel, message) =>
+            {
+                Console.WriteLine($"[Wildcard Listener] Caught event on '{channel}': {message}");
+            });
+
+            await subscriber.PublishAsync(RedisChannel.Literal("notifications:alerts"), "Server CPU hit 85%");
+            await Task.Delay(500);
+
+            //UNSUBSCRIBE: Stop listening when done
+            await subscriber.UnsubscribeAsync(redisChannel);
+            
+            Console.WriteLine("\nUnsubscribed. Press Enter to exit...");
+
+        }
 
         #endregion
     }
 
+
+    #region hangfire
     // Worker service class whose methods Hangfire executes
     public class EmailService
     {
@@ -524,4 +582,6 @@ namespace LearnRedis
             Console.WriteLine($"[Executed at {DateTime.Now:T}] Sent email to {job.To}: {job.emailContent}");
         }
     }
+
+    #endregion
 }
