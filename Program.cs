@@ -1,10 +1,11 @@
-﻿using MongoDB.Bson;
+﻿using Hangfire;
+using Hangfire.Redis.StackExchange;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using StackExchange.Redis;
-using System;
-using System.Reflection;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
+using System.Text.Json;
+using static LearnRedis.EmailService;
 
 namespace LearnRedis
 {
@@ -14,7 +15,10 @@ namespace LearnRedis
 
         static async Task Main(string[] args)
         {
-            
+            //Hangfire and alternative to bullmq
+            await RedisHangfireMQ();
+
+
             #region implemented
             //5 Redis as queue
             //await RedisAsQueue();
@@ -101,7 +105,7 @@ namespace LearnRedis
         {
             if (_redis == null || !_redis.IsConnected)
             {
-            string redisConn = "localhost:6379";
+                string redisConn = "localhost:6379";
                 _redis = await ConnectionMultiplexer.ConnectAsync(redisConn);
             }
 
@@ -438,13 +442,86 @@ namespace LearnRedis
             }
 
             Console.WriteLine("\nQueue is now empty.");
-    }
+        }
 
         private record EmailJob(int userId, string To, string From, string emailContent);
 
 
         #endregion
 
+        #region queuing system
+
+        internal static async Task RedisHangfireMQ()
+        {
+            string redisKey = CreateRedisKey("RedisHangfireMQ");
+
+            await CreateConnection();
+
+            //connecting hangfire
+            GlobalConfiguration.Configuration
+                                .UseSimpleAssemblyNameTypeSerializer()
+                                .UseRecommendedSerializerSettings()
+                                .UseRedisStorage(_redis, new RedisStorageOptions
+                                {
+                                    Prefix = "hangfire:"
+                                });
+
+            // Override default 10 retries globally to 3 retries for all jobs
+            GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute
+            {
+                Attempts = 3,
+                DelaysInSeconds = new[] { 10, 30, 60 }
+            });
+
+            //start the hangfire background worker erver
+            using var server = new BackgroundJobServer();
+            Console.WriteLine("Hangfire Worker Server started...");
+
+            EmailJobs jobData = new EmailJobs(
+                                    userId: 101,
+                                    To: "divya.prakash@gmail.com",
+                                    From: "prakash.divya@gmail.com",
+                                    emailContent: "Hello from Hangfire + Redis!"
+                                );
+
+            //Fire-and-Forget Job (runs immediately in the background)
+            var jobId = BackgroundJob.Enqueue<EmailService>(service => service.SendEmailAsync(jobData));
+            
+            Console.WriteLine($"Enqueued immediate job: {jobId}");//6d1e0f71-ae07-40db-9fa4-17db719ca0a3
+
+            // Delayed Job (runs after 10 seconds)
+            string delayedJobId = BackgroundJob.Schedule<EmailService>(
+                service => service.SendEmailAsync(jobData),
+                TimeSpan.FromSeconds(10)
+            );
+            Console.WriteLine($"Scheduled delayed job: {delayedJobId}");
+
+            // Recurring Job (Cron schedule - runs every minute)
+            RecurringJob.AddOrUpdate<EmailService>(
+                "daily-cleanup-job",
+                service => service.SendEmailAsync(jobData),
+                Cron.Minutely
+            );
+
+            Console.WriteLine("Press Enter to exit...");
+            Console.ReadLine();
+
+        }
+
+        
+
+        #endregion
+    }
+
+    // Worker service class whose methods Hangfire executes
+    public class EmailService
+    {
+        public record EmailJobs(int userId, string To, string From, string emailContent);
        
+        public async Task SendEmailAsync(EmailJobs job)
+        {
+            await Task.Delay(500); // Simulate sending email
+            Console.WriteLine($"[Executed at {DateTime.Now:T}] Sent email to {job.To}: {job.emailContent}");
+        }
     }
 }
